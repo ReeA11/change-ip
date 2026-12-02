@@ -88,6 +88,29 @@ func TestNetNSHelper(t *testing.T) {
 		gw = netip.MustParseAddr("203.0.113.1")
 	}
 	application := app.New(b, "/usr/local/bin/change-ip")
+	if os.Getenv("CHANGEIP_CASE") == "existing" {
+		p, err := application.ResolveRemoveAddress(app.Options{Target: target.Addr().String(), Interface: iface})
+		if err != nil {
+			t.Fatal(err)
+		}
+		remove := transaction.Transaction{Backend: b, Plan: p}
+		if err := remove.Apply(); err != nil {
+			t.Fatal(err)
+		}
+		if err := remove.Verify(); err != nil {
+			t.Fatal(err)
+		}
+		if err := remove.Rollback(); err != nil {
+			t.Fatal(err)
+		}
+		restored, err := b.Snapshot(iface)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if address, ok := network.HasAddress(restored, target.Addr()); !ok || address.Prefix != target {
+			t.Fatalf("rollback did not restore %s", target)
+		}
+	}
 	p, e := application.Resolve(app.Options{Target: target.String(), Gateway: gw.String(), Interface: iface})
 	if e != nil {
 		t.Fatal(e)

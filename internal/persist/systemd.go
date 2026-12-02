@@ -121,18 +121,21 @@ func (s *Systemd) Write(state network.State) (string, string, error) {
 	if e != nil {
 		return "", "", e
 	}
-	b, e := json.MarshalIndent(Config{Version: 1, State: state}, "", "  ")
-	if e != nil {
-		return "", "", e
-	}
-	b = append(b, '\n')
-	if e = atomicWrite(cfgPath, b, 0600); e != nil {
+	if e = WriteConfig(cfgPath, Config{Version: 1, State: state}); e != nil {
 		return "", "", e
 	}
 	if e = s.writeUnit(state, cfgPath, unitPath); e != nil {
 		return "", "", e
 	}
 	return cfgPath, unitPath, nil
+}
+
+func WriteConfig(path string, config Config) error {
+	b, err := json.MarshalIndent(config, "", "  ")
+	if err != nil {
+		return err
+	}
+	return atomicWrite(path, append(b, '\n'), 0600)
 }
 
 func (s *Systemd) writeUnit(state network.State, cfgPath, unitPath string) error {

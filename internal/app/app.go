@@ -376,6 +376,10 @@ func (a *Application) ResolveDefaultInterface(o Options) (transaction.Plan, erro
 	return plan, nil
 }
 func printPlan(out io.Writer, p transaction.Plan, runtimeOnly bool) {
+	if p.AddressToRemove != nil {
+		fmt.Fprintf(out, "\nChangeIP plan\n  Connection : %s\n  Remove IP   : %s\n  Outbound IP : %s\n  Update ChangeIP profiles: %t\n\n", p.Before.Interface, p.AddressToRemove, p.Before.OutboundSource, !runtimeOnly)
+		return
+	}
 	if !p.ReplaceDefault {
 		fmt.Fprintf(out, "\nChangeIP plan\n  Connection : %s\n  Outbound IP: %s (unchanged)\n  Add IPs    :", p.Before.Interface, p.Before.OutboundSource)
 		for _, prefix := range p.AddedAddresses() {
@@ -489,6 +493,7 @@ func (a *Application) applyPlan(o Options, p transaction.Plan, signals <-chan os
 	var manifestPath string
 	var ps *persist.Systemd
 	var otherUnits []backup.UnitState
+	var removalConfigs map[string]persist.Config
 	rollback := func(cause error) error {
 		var all []error
 		all = append(all, cause)
@@ -496,7 +501,7 @@ func (a *Application) applyPlan(o Options, p transaction.Plan, signals <-chan os
 			if e := backup.RestoreFiles(manifest.Files); e != nil {
 				all = append(all, fmt.Errorf("rollback persistence: %w", e))
 			}
-			if len(manifest.Files) > 1 {
+			if manifest.AddressRemoved == nil && len(manifest.Files) > 1 {
 				_ = restoreUnitState(manifest.Files[1].Path, manifest.UnitWasEnabled)
 			}
 			for _, unit := range manifest.OtherUnits {
@@ -508,7 +513,7 @@ func (a *Application) applyPlan(o Options, p transaction.Plan, signals <-chan os
 		if e := tx.Rollback(); e != nil {
 			all = append(all, e)
 		}
-		if manifestPath != "" {
+		if manifestPath != "" && (p.AddressToRemove == nil || len(all) == 1) {
 			manifest.Status = "rolled_back"
 			_ = backup.Write(manifestPath, manifest)
 		}
@@ -516,27 +521,38 @@ func (a *Application) applyPlan(o Options, p transaction.Plan, signals <-chan os
 	}
 	if !o.RuntimeOnly {
 		ps = persist.NewSystemd(a.Binary)
-		cfg, unit, e := ps.Paths(p.Before.Interface)
-		if e != nil {
-			return "", e
-		}
-		if e = protectSavedAddresses(cfg, p.Target); e != nil {
-			return "", e
-		}
-		f1, e := backup.Capture(cfg)
-		if e != nil {
-			return "", e
-		}
-		f2, e := backup.Capture(unit)
-		if e != nil {
-			return "", e
-		}
-		for _, otherInterface := range p.DisableInterfaces {
-			_, otherUnit, pathErr := ps.Paths(otherInterface)
-			if pathErr != nil {
-				return "", pathErr
+		var files []backup.FileSnapshot
+		var wasEnabled bool
+		if p.AddressToRemove != nil {
+			removalConfigs, files, e = removalProfiles(ps, p.Before.Interface, p.AddressToRemove.Addr())
+			if e != nil {
+				return "", e
 			}
-			otherUnits = append(otherUnits, backup.UnitState{Path: otherUnit, WasEnabled: unitEnabled(otherUnit)})
+		} else {
+			cfg, unit, e := ps.Paths(p.Before.Interface)
+			if e != nil {
+				return "", e
+			}
+			if e = protectSavedAddresses(cfg, p.Target); e != nil {
+				return "", e
+			}
+			f1, e := backup.Capture(cfg)
+			if e != nil {
+				return "", e
+			}
+			f2, e := backup.Capture(unit)
+			if e != nil {
+				return "", e
+			}
+			files = []backup.FileSnapshot{f1, f2}
+			wasEnabled = unitEnabled(unit)
+			for _, otherInterface := range p.DisableInterfaces {
+				_, otherUnit, pathErr := ps.Paths(otherInterface)
+				if pathErr != nil {
+					return "", pathErr
+				}
+				otherUnits = append(otherUnits, backup.UnitState{Path: otherUnit, WasEnabled: unitEnabled(otherUnit)})
+			}
 		}
 		if e = os.MkdirAll(a.BackupRoot, 0700); e != nil {
 			return "", fmt.Errorf("create backup directory: %w", e)
@@ -546,7 +562,7 @@ func (a *Application) applyPlan(o Options, p transaction.Plan, signals <-chan os
 			return "", fmt.Errorf("create backup: %w", e)
 		}
 		manifestPath = filepath.Join(backupDir, "manifest.json")
-		manifest = backup.Manifest{Created: time.Now().UTC(), Status: "pending", Interface: p.Before.Interface, Before: p.Before, Target: p.Target, AddressAdded: len(p.AddedAddresses()) > 0, AddressesAdded: p.AddedAddresses(), HostRouteAdded: p.HostRouteToAdd != nil, RouteChanges: append([]network.RouteChange(nil), p.RouteChanges...), RoutesAdded: append([]network.Route(nil), p.RoutesToAdd...), RulesAdded: append([]network.Rule(nil), p.RulesToAdd...), PersistenceChanged: true, UnitWasEnabled: unitEnabled(unit), OtherUnits: otherUnits, Files: []backup.FileSnapshot{f1, f2}}
+		manifest = backup.Manifest{Created: time.Now().UTC(), Status: "pending", Interface: p.Before.Interface, Before: p.Before, Target: p.Target, AddressAdded: len(p.AddedAddresses()) > 0, AddressesAdded: p.AddedAddresses(), HostRouteAdded: p.HostRouteToAdd != nil, RouteChanges: append([]network.RouteChange(nil), p.RouteChanges...), RoutesAdded: append([]network.Route(nil), p.RoutesToAdd...), RulesAdded: append([]network.Rule(nil), p.RulesToAdd...), PersistenceChanged: true, UnitWasEnabled: wasEnabled, OtherUnits: otherUnits, Files: files, AddressRemoved: p.AddressToRemove, RoutesRemoved: p.RoutesToRemove}
 		if e = backup.Write(manifestPath, manifest); e != nil {
 			return "", e
 		}
@@ -572,7 +588,7 @@ func (a *Application) applyPlan(o Options, p transaction.Plan, signals <-chan os
 		}
 		return backupDir, e
 	}
-	if len(p.AddedAddresses()) > 0 {
+	if p.AddressToRemove != nil || len(p.AddedAddresses()) > 0 {
 		progress(o, ProgressAddress)
 	}
 	if p.HostRouteToAdd != nil {
@@ -590,21 +606,29 @@ func (a *Application) applyPlan(o Options, p transaction.Plan, signals <-chan os
 	manifest.RoutesAdded = append([]network.Route(nil), p.RoutesToAdd[:tx.RoutesAdded]...)
 	manifest.RulesAdded = append([]network.Rule(nil), p.RulesToAdd[:tx.RulesAdded]...)
 	if !o.RuntimeOnly {
-		_, unit, e := ps.Write(p.Target)
-		if e != nil {
-			return backupDir, rollback(fmt.Errorf("write persistence: %w", e))
-		}
-		manifest.PersistenceChanged = true
-		if e = backup.Write(manifestPath, manifest); e != nil {
-			return backupDir, rollback(e)
-		}
-		if e = ps.Enable(unit); e != nil {
-			return backupDir, rollback(e)
-		}
-		for _, otherUnit := range otherUnits {
-			if otherUnit.WasEnabled {
-				if e = disableUnit(otherUnit.Path); e != nil {
-					return backupDir, rollback(fmt.Errorf("disable previous persistence unit: %w", e))
+		if p.AddressToRemove != nil {
+			for _, file := range manifest.Files {
+				if e = persist.WriteConfig(file.Path, removalConfigs[file.Path]); e != nil {
+					return backupDir, rollback(fmt.Errorf("write persistence: %w", e))
+				}
+			}
+		} else {
+			_, unit, e := ps.Write(p.Target)
+			if e != nil {
+				return backupDir, rollback(fmt.Errorf("write persistence: %w", e))
+			}
+			manifest.PersistenceChanged = true
+			if e = backup.Write(manifestPath, manifest); e != nil {
+				return backupDir, rollback(e)
+			}
+			if e = ps.Enable(unit); e != nil {
+				return backupDir, rollback(e)
+			}
+			for _, otherUnit := range otherUnits {
+				if otherUnit.WasEnabled {
+					if e = disableUnit(otherUnit.Path); e != nil {
+						return backupDir, rollback(fmt.Errorf("disable previous persistence unit: %w", e))
+					}
 				}
 			}
 		}
@@ -632,6 +656,8 @@ func (a *Application) applyPlan(o Options, p transaction.Plan, signals <-chan os
 	tx.Committed = true
 	if p.ReplaceDefault {
 		fmt.Fprintf(a.Out, "[OK] Outbound source is %s\n", p.Target.OutboundSource)
+	} else if p.AddressToRemove != nil {
+		fmt.Fprintf(a.Out, "[OK] IPv4 address %s removed from %s\n", p.AddressToRemove, p.Before.Interface)
 	} else {
 		fmt.Fprintf(a.Out, "[OK] IPv4 addresses added; outbound source remains %s\n", p.Target.OutboundSource)
 	}
@@ -784,7 +810,7 @@ func (a *Application) Rollback(dir string) error {
 	if e != nil {
 		return e
 	}
-	p := transaction.Plan{Before: m.Before, Target: m.Target, ReplaceDefault: m.Before.DefaultRoute != m.Target.DefaultRoute, RouteChanges: append([]network.RouteChange(nil), m.RouteChanges...), RoutesToAdd: append([]network.Route(nil), m.RoutesAdded...), RulesToAdd: append([]network.Rule(nil), m.RulesAdded...)}
+	p := transaction.Plan{Before: m.Before, Target: m.Target, AddressToRemove: m.AddressRemoved, RoutesToRemove: m.RoutesRemoved, ReplaceDefault: m.Before.DefaultRoute != m.Target.DefaultRoute, RouteChanges: append([]network.RouteChange(nil), m.RouteChanges...), RoutesToAdd: append([]network.Route(nil), m.RoutesAdded...), RulesToAdd: append([]network.Rule(nil), m.RulesAdded...)}
 	if len(m.AddressesAdded) > 0 {
 		p.AddressesToAdd = append([]netip.Prefix(nil), m.AddressesAdded...)
 	} else if m.AddressAdded {
@@ -799,12 +825,12 @@ func (a *Application) Rollback(dir string) error {
 	if m.HostRouteAdded && m.Target.GatewayHostRoute != nil {
 		p.HostRouteToAdd = m.Target.GatewayHostRoute
 	}
-	tx := transaction.Transaction{Backend: a.Net, Plan: p, AddressAdded: m.AddressAdded, AddressesAdded: append([]netip.Prefix(nil), m.AddressesAdded...), HostRouteAdded: m.HostRouteAdded, DefaultChanged: p.ReplaceDefault, RoutesChanged: len(m.RouteChanges), RoutesAdded: len(m.RoutesAdded), RulesAdded: len(m.RulesAdded)}
+	tx := transaction.Transaction{Backend: a.Net, Plan: p, AddressRemoved: m.AddressRemoved != nil, AddressAdded: m.AddressAdded, AddressesAdded: append([]netip.Prefix(nil), m.AddressesAdded...), HostRouteAdded: m.HostRouteAdded, DefaultChanged: p.ReplaceDefault, RoutesChanged: len(m.RouteChanges), RoutesAdded: len(m.RoutesAdded), RulesAdded: len(m.RulesAdded)}
 	var errs []error
 	if e = backup.RestoreFiles(m.Files); e != nil {
 		errs = append(errs, e)
 	}
-	if len(m.Files) > 1 {
+	if m.AddressRemoved == nil && len(m.Files) > 1 {
 		if e = restoreUnitState(m.Files[1].Path, m.UnitWasEnabled); e != nil {
 			errs = append(errs, e)
 		}
@@ -819,9 +845,11 @@ func (a *Application) Rollback(dir string) error {
 	if e = tx.Rollback(); e != nil {
 		errs = append(errs, e)
 	}
-	m.Status = "rolled_back"
-	if e = backup.Write(filepath.Join(dir, "manifest.json"), m); e != nil {
-		errs = append(errs, e)
+	if m.AddressRemoved == nil || len(errs) == 0 {
+		m.Status = "rolled_back"
+		if e = backup.Write(filepath.Join(dir, "manifest.json"), m); e != nil {
+			errs = append(errs, e)
+		}
 	}
 	return errors.Join(errs...)
 }

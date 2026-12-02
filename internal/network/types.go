@@ -3,8 +3,9 @@ package network
 import "net/netip"
 
 type Address struct {
-	Prefix  netip.Prefix `json:"prefix"`
-	Dynamic bool         `json:"dynamic,omitempty"`
+	Prefix    netip.Prefix `json:"prefix"`
+	Secondary bool         `json:"-"`
+	Dynamic   bool         `json:"dynamic,omitempty"`
 }
 
 type Route struct {
