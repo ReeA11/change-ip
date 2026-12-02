@@ -4,11 +4,14 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 
 	"github.com/ReeA11/change-ip/internal/network"
 )
 
 type Plan struct {
+	AddressToRemove   *netip.Prefix         `json:"address_to_remove,omitempty"`
+	RoutesToRemove    []network.Route       `json:"routes_to_remove,omitempty"`
 	Before            network.State         `json:"before"`
 	Target            network.State         `json:"target"`
 	AddressToAdd      *netip.Prefix         `json:"address_to_add,omitempty"`
@@ -23,6 +26,7 @@ type Plan struct {
 }
 
 type Transaction struct {
+	AddressRemoved bool
 	Backend        network.Backend
 	Plan           Plan
 	AddressAdded   bool
@@ -131,6 +135,14 @@ func BuildAddressPlan(before network.State, prefixes []netip.Prefix) (Plan, erro
 }
 
 func (t *Transaction) Apply() error {
+	if prefix := t.Plan.AddressToRemove; prefix != nil {
+		if err := t.Backend.DeleteAddress(t.Plan.Before.Interface, *prefix); err != nil {
+			return t.fail(fmt.Sprintf("delete address %s", prefix), err)
+		}
+		t.AddressRemoved = true
+
+	}
+
 	for _, prefix := range t.Plan.AddedAddresses() {
 		if e := t.Backend.AddAddress(t.Plan.Before.Interface, prefix); e != nil {
 			return t.fail(fmt.Sprintf("add address %s", prefix), e)
@@ -178,6 +190,21 @@ func (t *Transaction) Verify() error {
 	for _, prefix := range t.Plan.AddedAddresses() {
 		if _, ok := network.HasAddress(s, prefix.Addr()); !ok {
 			return fmt.Errorf("target address %s missing", prefix.Addr())
+		}
+	}
+	if prefix := t.Plan.AddressToRemove; prefix != nil {
+		if _, ok := network.HasAddress(s, prefix.Addr()); ok {
+			return fmt.Errorf("address %s is still present", prefix)
+		}
+		for _, address := range t.Plan.Target.Addresses {
+			if remaining, ok := network.HasAddress(s, address.Prefix.Addr()); !ok || remaining.Prefix != address.Prefix {
+				return fmt.Errorf("address %s disappeared during removal", address.Prefix)
+			}
+		}
+		if gateway := t.Plan.Before.DefaultRoute.Gateway; gateway.IsValid() {
+			if _, err := t.Backend.RouteTo(gateway, s.Interface); err != nil {
+				return fmt.Errorf("gateway route: %w", err)
+			}
 		}
 	}
 	if !t.Plan.ReplaceDefault {
@@ -237,6 +264,12 @@ func (t *Transaction) Verify() error {
 }
 func (t *Transaction) Rollback() error {
 	var errs []error
+	if t.AddressRemoved {
+		if err := t.restoreRemovedAddress(); err != nil {
+			return err
+		}
+		t.AddressRemoved = false
+	}
 	for i := t.RulesAdded - 1; i >= 0; i-- {
 		if e := t.Backend.DeleteRule(t.Plan.RulesToAdd[i]); e != nil {
 			errs = append(errs, fmt.Errorf("delete added source rule: %w", e))
@@ -299,4 +332,34 @@ func (t *Transaction) fail(op string, e error) error {
 		return errors.Join(fmt.Errorf("%s: %w", op, e), fmt.Errorf("rollback: %w", rb))
 	}
 	return fmt.Errorf("%s: %w", op, e)
+}
+
+func (t *Transaction) restoreRemovedAddress() error {
+	iface := t.Plan.Before.Interface
+	state, err := t.Backend.Snapshot(iface)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	prefix := *t.Plan.AddressToRemove
+	if address, ok := network.HasAddress(state, prefix.Addr()); !ok {
+		if err := t.Backend.AddAddress(iface, prefix); err != nil {
+			return fmt.Errorf("restore address %s: %w", prefix, err)
+		}
+	} else if address.Prefix != prefix {
+		return fmt.Errorf("cannot restore %s: address is configured as %s", prefix, address.Prefix)
+	}
+	state, err = t.Backend.Snapshot(iface)
+	if err != nil {
+		return err
+	}
+	for _, route := range t.Plan.RoutesToRemove {
+		if slices.Contains(state.Routes, route) {
+			continue
+		}
+		if err := t.Backend.ReplaceRoute(route); err != nil {
+			errs = append(errs, fmt.Errorf("restore source route: %w", err))
+		}
+	}
+	return errors.Join(errs...)
 }

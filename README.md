@@ -36,6 +36,7 @@ sudo change-ip update
 ```
 
 - `sudo change-ip add-address 176.96.136.247/25 176.96.136.248/25 --interface eth0` — add IPv4 addresses without changing the outbound IP.
+- `sudo change-ip --remove-address 176.96.136.247 --interface eth0` — remove a static IPv4 and update existing ChangeIP profiles. Preview with `--dry-run`. Select a different outbound source first if the address is in use as the source.
 - `sudo change-ip set-gateway 176.96.136.129 --interface eth0 --source 176.96.136.246` — change the gateway and bind it to the selected local IP.
 - `sudo change-ip set-interface eth1` — make the interface the default for outbound traffic.
 
@@ -108,6 +109,7 @@ sudo change-ip update
 ```
 
 - `sudo change-ip add-address 176.96.136.247/25 176.96.136.248/25 --interface eth0` — добавить IPv4-адреса без смены исходящего IP.
+- `sudo change-ip --remove-address 176.96.136.247 --interface eth0` — удалить статический IPv4 и обновить сохранённые профили ChangeIP. Для предпросмотра добавьте `--dry-run`. Если адрес исходящий, сначала выберите другой.
 - `sudo change-ip set-gateway 176.96.136.129 --interface eth0 --source 176.96.136.246` — изменить шлюз и привязать его к выбранному локальному IP.
 - `sudo change-ip set-interface eth1` — сделать интерфейс основным для исходящего трафика.
 

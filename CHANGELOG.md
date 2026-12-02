@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.2.4 — 2026-12-02
+
+- Remove an additional static IPv4 from the interactive menu or with
+  `--remove-address IP[/PREFIX]`. ChangeIP updates its saved profiles and
+  backs up the previous state for rollback.
+- Protect the outbound IPv4 and reject removals that could also delete
+  secondary addresses in the same subnet.
+
 ## 3.2.3 — 2026-11-13
 
 - Restore the complete persisted address pool after network-manager start and

@@ -61,6 +61,7 @@ func (u *UI) home() error {
 			u.t("Doctor", "Диагностика"),
 			u.t("Rollback", "Откат"),
 			u.t("Language · English", "Язык · Русский"),
+			u.t("Remove IPv4 address", "Удалить IPv4-адрес"),
 			u.t("Exit", "Выход"),
 		}
 		status, err := u.app.Collect("")
@@ -107,6 +108,10 @@ func (u *UI) home() error {
 						u.message("ChangeIP", u.t("Could not save language", "Не удалось сохранить язык")+":\n"+err.Error(), "")
 					}
 				case 8:
+					if err := u.removeAddress(); err != nil {
+						u.message("ChangeIP", "✕ "+u.localizeError(err), "")
+					}
+				case 9:
 					return nil
 				}
 				if u.quit {
@@ -249,6 +254,52 @@ review:
 	return nil
 }
 
+func (u *UI) removeAddress() error {
+	iface, ok, err := u.chooseInterface(u.t("Choose connection", "Выберите подключение"))
+	if err != nil || !ok {
+		return err
+	}
+	state, err := u.app.Net.Snapshot(iface)
+	if err != nil {
+		return err
+	}
+	var addresses []string
+	for _, address := range state.Addresses {
+		if address.Dynamic || address.Prefix.Addr() == state.OutboundSource || address.Prefix.Addr() == state.DefaultRoute.Source {
+			continue
+		}
+		addresses = append(addresses, address.Prefix.String())
+	}
+	if len(addresses) == 0 {
+		u.message("ChangeIP", u.t("No additional static IPv4 addresses on ", "Нет дополнительных статических IPv4-адресов на ")+iface, "")
+		return nil
+	}
+	selected, ok := u.choose(u.t("Select IPv4 address to remove", "Выберите IPv4-адрес для удаления"), addresses, "")
+	if !ok {
+		return nil
+	}
+	o := app.Options{Interface: iface, Target: addresses[selected]}
+	plan, err := u.app.ResolveRemoveAddress(o)
+	if err != nil {
+		return err
+	}
+	body := fmt.Sprintf(u.t("Remove %s from %s?\nConnections using this address may drop.", "Удалить %s с %s?\nСоединения через этот адрес могут оборваться."), o.Target, iface)
+	choice, ok := u.choose(body, []string{u.t("Cancel", "Отмена"), u.t("Remove", "Удалить")}, "")
+	if !ok || choice != 1 {
+		return nil
+	}
+	dir, interrupted, err := u.runOperation(plan, o, u.app.RemoveAddress)
+	if interrupted || err != nil {
+		return err
+	}
+	confirmed, err := u.confirmOrRollback(dir)
+	if err != nil || !confirmed {
+		return err
+	}
+	u.message("ChangeIP", u.t("IPv4 address removed", "IPv4-адрес удалён"), dir)
+	return nil
+}
+
 func (u *UI) addressListHeader(addresses []string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s\n\n%s", u.title(), u.t("IPv4 addresses to add", "IPv4-адреса для добавления"))
@@ -337,10 +388,10 @@ func (u *UI) changeGateway(s diagnostics.Status) error {
 	return nil
 }
 
-func (u *UI) changeDefaultInterface() error {
+func (u *UI) chooseInterface(title string) (string, bool, error) {
 	names, err := u.app.Net.Interfaces()
 	if err != nil {
-		return err
+		return "", false, err
 	}
 	var interfaces []string
 	for _, name := range names {
@@ -349,17 +400,25 @@ func (u *UI) changeDefaultInterface() error {
 		}
 	}
 	if len(interfaces) == 0 {
-		return fmt.Errorf("no usable network interfaces")
+		return "", false, fmt.Errorf("no usable network interfaces")
 	}
-	selected, ok := u.choose(u.t("Choose main connection", "Выберите основное подключение"), interfaces, u.t("↑↓ navigate   enter select   esc back", "↑↓ навигация   enter выбрать   esc назад"))
+	selected, ok := u.choose(title, interfaces, u.t("↑↓ navigate   enter select   esc back", "↑↓ навигация   enter выбрать   esc назад"))
 	if !ok {
-		return nil
+		return "", false, nil
 	}
-	status, err := u.app.Collect(interfaces[selected])
+	return interfaces[selected], true, nil
+}
+
+func (u *UI) changeDefaultInterface() error {
+	iface, ok, err := u.chooseInterface(u.t("Choose main connection", "Выберите основное подключение"))
+	if err != nil || !ok {
+		return err
+	}
+	status, err := u.app.Collect(iface)
 	if err != nil {
 		return err
 	}
-	o := app.Options{Interface: interfaces[selected]}
+	o := app.Options{Interface: iface}
 	if len(status.State.Addresses) == 0 {
 		return fmt.Errorf("no usable IPv4 address on %s", status.State.Interface)
 	}
@@ -663,7 +722,9 @@ func (u *UI) renderProgress(p transaction.Plan, complete map[string]bool) string
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s\n\n%s\n\n", u.title(), u.t("Applying configuration", "Применение конфигурации"))
-	if len(p.AddedAddresses()) > 0 {
+	if p.AddressToRemove != nil {
+		fmt.Fprintf(&b, "%s %s %s\n", mark(app.ProgressAddress), u.t("Remove address", "Удалить адрес"), p.AddressToRemove)
+	} else if len(p.AddedAddresses()) > 0 {
 		for _, prefix := range p.AddedAddresses() {
 			fmt.Fprintf(&b, "%s %s %s\n", mark(app.ProgressAddress), u.t("Address", "Адрес"), prefix)
 		}

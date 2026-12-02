@@ -108,7 +108,7 @@ func (b *NetlinkBackend) Snapshot(name string) (State, error) {
 	state := State{Interface: name}
 	for _, a := range addrs {
 		if p := prefixFromNet(a.IPNet); p.IsValid() {
-			state.Addresses = append(state.Addresses, Address{Prefix: p, Dynamic: a.Flags&unix.IFA_F_PERMANENT == 0})
+			state.Addresses = append(state.Addresses, Address{Prefix: p, Secondary: a.Flags&unix.IFA_F_SECONDARY != 0, Dynamic: a.Flags&unix.IFA_F_PERMANENT == 0})
 		}
 	}
 	routes, err := routesForLink(link)

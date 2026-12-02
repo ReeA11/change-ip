@@ -33,6 +33,8 @@ type Manifest struct {
 	Before             network.State         `json:"before"`
 	Target             network.State         `json:"target"`
 	AddressAdded       bool                  `json:"address_added"`
+	AddressRemoved     *netip.Prefix         `json:"address_removed,omitempty"`
+	RoutesRemoved      []network.Route       `json:"routes_removed,omitempty"`
 	AddressesAdded     []netip.Prefix        `json:"addresses_added,omitempty"`
 	HostRouteAdded     bool                  `json:"host_route_added"`
 	RouteChanges       []network.RouteChange `json:"route_changes,omitempty"`

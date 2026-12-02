@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -418,5 +419,51 @@ func TestDefaultBackupRootUsesInvokingUserHomeFallback(t *testing.T) {
 	t.Setenv("SUDO_USER", "change-ip-user-that-does-not-exist")
 	if got, want := defaultBackupRoot(), filepath.Join(home, ".local", "state", "change-ip", "backups"); got != want {
 		t.Fatalf("backup root=%q want %q", got, want)
+	}
+}
+
+func TestResolveRemoveAddress(t *testing.T) {
+	state := appState()
+	state.Addresses[1].Secondary = true
+	application := New(&fakeBackend{state: state}, "/usr/local/bin/change-ip")
+	p, err := application.ResolveRemoveAddress(Options{Interface: "eth0", Target: "192.0.2.20"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.AddressToRemove == nil || *p.AddressToRemove != state.Addresses[1].Prefix ||
+		len(p.Target.Addresses) != 1 || p.Target.DefaultRoute != state.DefaultRoute {
+		t.Fatalf("unexpected removal plan: %+v", p)
+	}
+	for _, spec := range []string{"192.0.2.10", "192.0.2.20/32", "192.0.2.99"} {
+		if _, err := application.ResolveRemoveAddress(Options{Interface: "eth0", Target: spec}); err == nil {
+			t.Errorf("accepted removal of %s", spec)
+		}
+	}
+}
+
+func TestRemoveFromProfileKeepsUnrelatedAddressesAndPolicy(t *testing.T) {
+	state := appState()
+	removed := state.Addresses[1].Prefix.Addr()
+	kept := state.OutboundSource
+	state.ManagedRules = []network.Rule{
+		{Source: netip.PrefixFrom(removed, 32), Table: 10001},
+		{Source: netip.PrefixFrom(kept, 32), Table: 10002},
+	}
+	state.ManagedRoutes = []network.Route{
+		{Interface: state.Interface, Source: removed, Table: 10001},
+		{Interface: state.Interface, Source: kept, Table: 10002},
+	}
+	remote := state
+	remote.Interface = "eth1"
+	remote.Addresses = nil
+	remote.ManagedRoutes = slices.Clone(state.ManagedRoutes)
+	remote.ManagedRules = slices.Clone(state.ManagedRules)
+	if !removeFromProfile(&remote, state.Interface, removed) || len(remote.ManagedRoutes) != 1 ||
+		len(remote.ManagedRules) != 1 || remote.ManagedRules[0].Source.Addr() != kept {
+		t.Fatalf("unexpected remote profile: %+v", remote)
+	}
+	if !removeFromProfile(&state, state.Interface, removed) || len(state.Addresses) != 1 ||
+		state.Addresses[0].Prefix.Addr() != kept || state.DefaultRoute.Source != kept {
+		t.Fatalf("unexpected local profile: %+v", state)
 	}
 }

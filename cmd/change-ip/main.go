@@ -21,7 +21,7 @@ import (
 )
 
 // Release builds override this value from the Git tag with -ldflags.
-var version = "3.2.3-dev"
+var version = "3.2.4-dev"
 
 func usage() {
 	fmt.Printf(`change-ip %s — make a provider-assigned IPv4 the outbound source
@@ -30,6 +30,7 @@ Usage:
   change-ip                         interactive wizard
   change-ip NEW_IP[/PREFIX] [IFACE]
   change-ip add-address IP/PREFIX [IP/PREFIX ...]
+  change-ip --remove-address IP[/PREFIX] [--interface IFACE]
   change-ip set-gateway GATEWAY [--source IP]
   change-ip set-interface IFACE [--source IP] [--gateway GW]
   change-ip status [IFACE]
@@ -380,6 +381,18 @@ func main() {
 		}
 		o.Targets = addresses
 		runErr = executeOperation(args, o, sig, a.AddAddresses)
+	case "--remove-address", "remove-address":
+		o, addresses, parseErr := parseOperation(args[1:])
+		if parseErr != nil {
+			runErr = parseErr
+			break
+		}
+		if len(addresses) != 1 || o.Target != "" || o.Gateway != "" {
+			runErr = fmt.Errorf("--remove-address requires exactly one IP[/PREFIX]")
+			break
+		}
+		o.Target = addresses[0]
+		runErr = executeOperation(args, o, sig, a.RemoveAddress)
 	case "set-gateway":
 		o, values, parseErr := parseOperation(args[1:])
 		if parseErr != nil {
